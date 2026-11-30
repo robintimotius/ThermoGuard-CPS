@@ -1,0 +1,7 @@
+{
+  "configId": "demo-001",
+  "setpointMode": "potentiometer",
+  "manualSetpoint": 35.0,
+  "smokeThreshold": 5000,
+  "sampleIntervalMs": 2500
+}

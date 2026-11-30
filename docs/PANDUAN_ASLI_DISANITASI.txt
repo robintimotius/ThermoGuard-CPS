@@ -1,0 +1,73 @@
+============================================================
+PANDUAN MENYALAKAN THERMOGUARD-CPS (MOSQUITTO + CLOUDFLARED)
+============================================================
+
+1. PERSIAPAN WIFI & CEK IP LAPTOP
+- Nyalakan hotspot WiFi dengan nama "<NAMA_WIFI>" dan password "<PASSWORD_WIFI>".
+- Buka CMD, cek IP laptop dengan perintah:
+  ipconfig
+- Catat IPv4 Address pada bagian "Wireless LAN adapter Wi-Fi" atau
+  "Local Area Connection*" (hindari IP adapter virtual WSL/Hyper-V
+  seperti 172.26.x.x karena tidak bisa diakses dari ESP32).
+- Pastikan konstanta MQTT_SERVER di kode ESP32 sama dengan IPv4 tersebut.
+
+------------------------------------------------------------
+
+2. TERMINAL 1 — JALANKAN BROKER MOSQUITTO
+- Buka CMD dan masuk ke folder user:
+  cd %USERPROFILE%
+
+- Buat file mosquitto.conf (cukup sekali saja jika belum ada):
+  (echo allow_anonymous true& echo listener 1883 0.0.0.0& echo listener 9001 0.0.0.0& echo protocol websockets) > mosquitto.conf
+
+- Jalankan broker Mosquitto dan biarkan jendela CMD ini tetap terbuka:
+  "C:\Program Files\Mosquitto\mosquitto.exe" -c mosquitto.conf -v
+
+*Catatan:
+- Binding 0.0.0.0 wajib ada agar ESP32 dari jaringan WiFi bisa masuk ke port 1883.
+- Jika muncul error port 1883 sudah terpakai, buka CMD baru sebagai Administrator,
+  jalankan perintah di bawah, lalu ulangi perintah mosquitto.exe di atas:
+  net stop mosquitto
+
+------------------------------------------------------------
+
+3. TERMINAL 2 — AKSES DASHBOARD (PILIH SALAH SATU)
+[Opsi A — Online via Web Vercel + Cloudflare Tunnel]
+- Buka jendela CMD baru, jalankan perintah ini dan biarkan tetap terbuka:
+  cloudflared tunnel --url http://localhost:9001
+- Salin domain acak berakhiran .trycloudflare.com yang muncul di terminal.
+
+[Opsi B — Full Lokal Offline di Browser Laptop]
+- Buka CMD di folder project web, jalankan:
+  python -m http.server 8080
+- Buka http://localhost:8080 di browser (tidak perlu Cloudflared maupun internet).
+
+------------------------------------------------------------
+
+4. PENGATURAN DI WEB THERMOGUARD-CPS
+- Buka menu Pengaturan (ikon gerigi di pojok kanan atas), lalu isi:
+  - Host broker      : tempel domain .trycloudflare.com (tanpa https://,
+                       wss://, :443, atau /mqtt) — *kosongkan jika pakai Opsi B*
+  - Protokol         : WSS (aman)
+  - Port WebSocket   : 443
+  - Path WebSocket   : /mqtt
+  - Topik dasar      : thermoguard
+  - Sumber setpoint  : Potensiometer ESP32
+  - Ambang asap (ppm): 5000
+- Klik Simpan pengaturan, lalu pindah ke menu Monitoring.
+
+------------------------------------------------------------
+
+5. MENYALAKAN & KALIBRASI ESP32
+- Colok daya ESP32 di ruangan dengan udara bersih.
+- Tunggu 2 sampai 3 menit sampai jaring kepala sensor MQ-2 terasa hangat.
+- Pencet tombol EN di papan ESP32 sekali supaya baseline udara bersih
+  terkunci di sekitar 18 ppm.
+- Cek Serial Monitor (baud rate 115200) jika perlu memastikan muncul log:
+  [WiFi] Terhubung! dan [MQTT] Menghubungkan ke broker ... BERHASIL!
+
+------------------------------------------------------------
+
+6. TERMINAL 3 — MELIHAT DATA JSON MENTAH DI CMD (OPSIONAL)
+- Buka jendela CMD baru untuk memantau paket JSON yang dikirim ESP32:
+  "C:\Program Files\Mosquitto\mosquitto_sub.exe" -h localhost -p 1883 -t "thermoguard/#" -v

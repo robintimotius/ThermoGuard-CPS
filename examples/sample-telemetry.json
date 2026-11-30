@@ -1,0 +1,20 @@
+{
+  "id": "boot-3d4e-1",
+  "ts": 1796000000000,
+  "temperature": 29.5,
+  "humidity": 61.4,
+  "smoke": 18,
+  "lpg": 4,
+  "co": 32,
+  "setpoint": 35.0,
+  "setpointMode": "potentiometer",
+  "smokeThreshold": 5000,
+  "bufferCount": 0,
+  "replay": false,
+  "actuators": {
+    "servo": 0,
+    "buzzer": false,
+    "led": "green"
+  },
+  "telegramSent": false
+}
