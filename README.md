@@ -121,8 +121,9 @@ Tim perlu menambahkan foto sistem fisik, skema wiring yang telah diverifikasi, s
 4. Robin Timotius E.G		(24/534459/PA/22666)
 
 
-## 10. Keamanan dan lisensi
+## 10. Keamanan
 
-Kode yang dibagikan sudah dipisahkan dari password Wi-Fi dan IP laptop asli. Template `mosquitto.demo.conf` membolehkan koneksi anonim untuk **demo pada jaringan tepercaya saja**; **jangan membuka WebSocket MQTT anonim ke internet untuk penggunaan sungguhan**. Untuk operasional yang lebih aman gunakan autentikasi, pembatasan akses, dan TLS yang tepat. Baca [docs/KEAMANAN.md](docs/KEAMANAN.md).
+Konfigurasi jaringan, kata sandi Wi-Fi, dan informasi sensitif dipisahkan dari source code untuk menjaga keamanan sistem.
+Komunikasi data menggunakan protokol MQTT melalui broker Mosquitto. Konfigurasi koneksi anonim hanya digunakan untuk keperluan demonstrasi dan pengujian pada jaringan tepercaya. Untuk pengembangan lebih lanjut, keamanan sistem dapat ditingkatkan melalui autentikasi, pembatasan akses, dan enkripsi TLS.
 
-**Lisensi belum dipilih**; tentukan bersama kelompok sebelum menambahkan file `LICENSE`.
+ThermoGuard-CPS dikembangkan sebagai proyek akademik dan purwarupa sistem monitoring serta proteksi ruang server. Informasi selengkapnya dapat dilihat pada [docs/KEAMANAN.md](docs/KEAMANAN.md).
