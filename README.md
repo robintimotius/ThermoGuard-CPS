@@ -115,7 +115,11 @@ Tim perlu menambahkan foto sistem fisik, skema wiring yang telah diverifikasi, s
 
 **Kelompok 2 — Mata Kuliah Sistem Siber Fisis**
 
-_Isi daftar nama/NIM anggota dan pembagian tugas setelah disepakati kelompok._
+1. Dafinda Syakilla		    (24/544479/PA/23129)
+2. Muhammad Irfan P.P.		(24/536019/PA/22744)
+3. Muhammad Yazid Zidane	(24/543728/PA/23104)
+4. Robin Timotius E.G		(24/534459/PA/22666)
+
 
 ## 10. Keamanan dan lisensi
 
