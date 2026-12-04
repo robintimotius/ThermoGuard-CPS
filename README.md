@@ -6,7 +6,7 @@ Proyek mata kuliah **Sistem Siber Fisis — Kelompok 2**. ThermoGuard memantau s
 
 **Demo dashboard:** https://thermoguard-cps-kel2.vercel.app/
 
-> **Status kelengkapan repository:** Firmware ESP32 serta panduan operasi berasal dari berkas proyek yang sudah tersedia. **Source code frontend dashboard yang dipasang di Vercel belum disertakan**; folder `frontend/` saat ini adalah petunjuk penempatan, **bukan kode website yang sudah bisa dibangun**. Foto rangkaian, identitas anggota, hasil eksperimen, dan bukti pengujian juga perlu dilengkapi oleh tim.
+> **Status Proyek:** ThermoGuard-CPS telah direalisasikan dalam bentuk purwarupa fisik yang terintegrasi dengan dashboard monitoring berbasis web. Repository ini mencakup firmware ESP32, source code frontend dan backend, konfigurasi MQTT, dokumentasi arsitektur, panduan pengoperasian, serta dokumentasi implementasi dan pengujian.
 
 ## 1. Tujuan
 
@@ -55,18 +55,29 @@ Kontrol aktuator dilakukan **di perangkat**, sehingga tidak bergantung pada brow
 
 Setpoint awal adalah **35 °C**, dapat diatur melalui potensiometer dalam rentang **30–50 °C**. Ambang asap awal untuk Warning adalah **5000 ppm (estimasi)**; Critical menggunakan sedikitnya **25000 ppm (estimasi)**. Firmware juga memakai konfirmasi perubahan status dan hysteresis untuk mengurangi perpindahan status yang terlalu cepat. Lihat [docs/ARSITEKTUR.md](docs/ARSITEKTUR.md) untuk kondisi detail.
 
-## 5. Susunan folder
+## 5. Susunan Folder
 
 ```text
-ThermoGuard-CPS-GitHub/
+ThermoGuard-CPS/
 ├── README.md
-├── .gitignore
+├── CONTRIBUTING.md
 ├── firmware/
 │   └── ThermoGuard_ESP32/
 │       ├── ThermoGuard_ESP32.ino
 │       └── secrets.example.h
 ├── frontend/
-│   └── README.md              # Source website belum diterima
+│   ├── api/
+│   ├── assets/
+│   ├── examples/
+│   ├── server/
+│   ├── tests/
+│   ├── index.html
+│   ├── history.html
+│   ├── settings.html
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── vercel.json
+│   └── README.md
 ├── config/
 │   └── mosquitto.demo.conf
 ├── examples/
@@ -81,9 +92,15 @@ ThermoGuard-CPS-GitHub/
 │   ├── PENGUJIAN.md
 │   ├── KEAMANAN.md
 │   └── PANDUAN_ASLI_DISANITASI.txt
-├── assets/
-│   └── README.md
-└── CONTRIBUTING.md
+└── assets/
+    ├── prototype-rangkaian.webp
+    ├── prototype-tampak-depan.webp
+    ├── dashboard-normal.png
+    └── README.md
+```
+
+Dokumentasi pengembangan dashboard tersedia pada [frontend/README.md](frontend/README.md).
+
 ```
 
 ## 6. Instalasi singkat
@@ -107,9 +124,73 @@ Panduan lengkap Windows: **[docs/SETUP.md](docs/SETUP.md)**. Untuk mengunggah pr
 
 Lihat [docs/MQTT_API.md](docs/MQTT_API.md) dan contoh JSON di folder `examples/`.
 
-## 8. Bukti implementasi dan pengujian
+## 8. Bukti Implementasi dan Pengujian
 
-Tim perlu menambahkan foto sistem fisik, skema wiring yang telah diverifikasi, screenshot dashboard, serta hasil nyata pengujian **NORMAL/WARNING/CRITICAL**, **putus Wi-Fi**, dan **koneksi kembali/replay buffer**. **Tidak ada hasil uji yang diklaim lulus tanpa rekaman/observasi dari tim.** Format tabel pengujian disediakan di [docs/PENGUJIAN.md](docs/PENGUJIAN.md).
+Purwarupa ThermoGuard-CPS telah direalisasikan dalam bentuk perangkat fisik yang terintegrasi dengan dashboard monitoring berbasis web melalui komunikasi MQTT.
+
+### 8.1 Implementasi Perangkat Keras
+
+Perangkat keras ThermoGuard-CPS terdiri dari ESP32, sensor DHT22, sensor MQ-2, potensiometer, LED indikator, buzzer, dan motor servo yang dirangkai dalam sebuah enclosure.
+
+<p align="center">
+  <img src="assets/prototype-rangkaian.webp" width="300">
+  <img src="assets/prototype-tampak-depan.webp" width="450">
+</p>
+
+<p align="center">
+  <i>Gambar 1. Rangkaian internal dan tampak depan purwarupa ThermoGuard-CPS.</i>
+</p>
+
+ESP32 berfungsi sebagai pengendali utama untuk membaca data sensor, menentukan kondisi proteksi, serta mengendalikan aktuator secara lokal.
+
+### 8.2 Implementasi Dashboard Monitoring
+
+Dashboard ThermoGuard-CPS menampilkan data suhu, kelembapan, estimasi konsentrasi gas, setpoint suhu, status proteksi, serta informasi koneksi MQTT secara real-time.
+
+<p align="center">
+  <img src="assets/dashboard-normal.png" width="900">
+</p>
+
+<p align="center">
+  <i>Gambar 2. Tampilan dashboard ThermoGuard-CPS pada kondisi NORMAL.</i>
+</p>
+
+Dashboard dapat diakses melalui:
+
+**https://thermoguard-cps-kel2.vercel.app/**
+
+### 8.3 Hasil Pengamatan Sistem
+
+Pengamatan dilakukan pada 4 Desember 2026 terhadap purwarupa ThermoGuard-CPS dalam kondisi beroperasi.
+
+| Parameter | Hasil Pengamatan |
+| --- | --- |
+| Suhu ruang | 26,9 °C |
+| Kelembapan | 59,8% |
+| Setpoint suhu | 30,2 °C |
+| Estimasi asap | 18 ppm |
+| Estimasi LPG | 4 ppm |
+| Estimasi karbon monoksida | 32 ppm |
+| Ambang batas asap Warning | 5000 ppm |
+| LED indikator | Hijau |
+| Target posisi servo | 0° |
+| Target buzzer | Nonaktif |
+| Koneksi MQTT | Online |
+| Offline buffer | 0 sampel |
+| Status sistem | **NORMAL** |
+
+### 8.4 Analisis Hasil Pengamatan
+
+Berdasarkan hasil pengamatan, suhu ruang sebesar 26,9 °C berada di bawah setpoint sebesar 30,2 °C. Estimasi konsentrasi asap sebesar 18 ppm juga berada di bawah ambang batas Warning sebesar 5000 ppm.
+
+Sistem menampilkan status NORMAL yang konsisten dengan indikator LED hijau pada perangkat fisik. Dashboard menunjukkan koneksi MQTT aktif serta menampilkan data telemetri sistem.
+
+Hasil pengamatan tersebut mendukung dokumentasi integrasi antara perangkat fisik, komunikasi MQTT, dan dashboard monitoring sebagai implementasi Cyber-Physical System (CPS).
+
+Dokumentasi pengujian WARNING, CRITICAL, serta respons ketika koneksi terputus perlu dilengkapi secara terpisah.
+
+Rincian pengujian dapat dilihat pada [docs/PENGUJIAN.md](docs/PENGUJIAN.md).
+
 
 ## 9. Tim pengembang
 
