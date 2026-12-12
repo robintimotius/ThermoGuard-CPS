@@ -1,0 +1,14 @@
+{
+  "eventId": "demo-boot-1",
+  "deviceId": "server-01",
+  "ts": 1796000000000,
+  "temperature": 26.9,
+  "humidity": 59.8,
+  "smoke": 18,
+  "setpoint": 30.2,
+  "status": "NORMAL",
+  "eventType": "TELEMETRY",
+  "source": "device",
+  "replay": false,
+  "actuators": {"servo": 0, "buzzer": false, "led": "green"}
+}

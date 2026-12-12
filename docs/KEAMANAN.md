@@ -1,13 +1,7 @@
-# Catatan Keamanan & Privasi
-
-Repo ini disiapkan agar **tidak mempublikasikan** SSID, password, dan IP laptop dari firmware asli. Kredensial diisi pada `secrets.h` yang masuk `.gitignore`.
-
-1. **Ganti password Wi-Fi atau password lain yang pernah dibagikan** jika proyek akan dibuat publik; menghapus secret dari file publik tidak menghapus risiko kebocoran di tempat sebelumnya.
-2. Broker contoh memakai `allow_anonymous true` dan binding LAN. Penggunaan contoh ini **hanya untuk demo dalam jaringan terisolasi**.
-3. Jangan tunnel port WebSocket Mosquitto anonim ke alamat publik. Gunakan autentikasi MQTT, pengaturan ACL topik, TLS/WSS yang benar, dan pembatasan endpoint; pastikan frontend mendukungnya.
-4. Jangan commit token bot Telegram, operator key, `.env`, kredensial backend, atau database.
-5. Topik `thermoguard/config` mengubah parameter proteksi pada ESP32. Hanya pengguna/sistem tepercaya yang boleh mempublikasikan konfigurasi; lakukan validasi tambahan sebelum penggunaan nyata.
-6. MQ-2 dan kurva PPM pada firmware adalah prototipe pembelajaran. Sistem bukan pengganti alarm keselamatan atau sistem proteksi ruang server tersertifikasi.
-7. Sebelum repo dipublikasikan, gunakan `git grep -n -E '(PASSWORD|TOKEN|API_KEY|SECRET)'` untuk memeriksa isi **secara manual**; nama placeholder juga bisa muncul dan tidak selalu berarti secret.
-
-Untuk deployment sesungguhnya, tim perlu melakukan audit keamanan terpisah untuk backend, dashboard, WebSocket, logging terpusat, serta layanan notifikasi.
+# Keamanan dan keterbatasan
+- Firmware lampiran memuat nilai Wi-Fi dan token ingest; versi publik memindahkannya ke secrets.h yang diabaikan Git. Jangan unggah file tersebut. Rotasi kredensial yang pernah dibagikan; jangan menganggap penghapusan dari file menghapus riwayat Git.
+- `setInsecure()` pada HTTPS ingest final menonaktifkan validasi sertifikat server. Logika asli dipertahankan untuk sinkronisasi versi, tetapi untuk penggunaan nyata gunakan CA yang tepercaya, validasi hostname, dan uji koneksi. Jangan kirim token sungguhan melalui koneksi yang tidak tervalidasi pada jaringan tidak tepercaya.
+- MQTT demo `allow_anonymous true` hanya untuk LAN terisolasi. Jangan expose dengan tunnel publik. Gunakan autentikasi, ACL untuk telemetry/config/sync, TLS dan pengaturan jaringan yang sesuai; firmware MQTT saat ini belum memakai autentikasi.
+- Simpan Redis credentials, cursor secret, logging control key, ingest tokens dan token Telegram di lingkungan server/lokal, bukan source publik. Frontend yang saat ini ada mengirim Telegram dari browser; hindari membagikan kredensial dan sinkronkan backend serverless jika tersedia.
+- MQ-2 menyediakan estimasi PPM, bukan instrumen keselamatan tersertifikasi. Prototipe tidak boleh menggantikan alarm keselamatan nyata.
+- RAM buffer volatil, kapasitas terbatas dan waktu epoch valid diperlukan. Antrean HTTPS 32 item tidak menjamin pengiriman; task tidak melakukan retry saat gagal.

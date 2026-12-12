@@ -1,73 +1,47 @@
-# Panduan Menjalankan ThermoGuard-CPS (Windows)
+# Instalasi, konfigurasi dan penggunaan
 
-Panduan ini mengadaptasi dua file yang tersedia dari kelompok. Perintah dan nama folder dapat perlu disesuaikan menurut laptop yang dipakai.
+## Persiapan perangkat
+- Instal Arduino IDE, board package ESP32 by Espressif, PubSubClient, DHT sensor library, Adafruit Unified Sensor, ESP32Servo. Versi library pada perangkat uji belum dicatat; gunakan versi kompatibel dan dokumentasikan versi setelah build berhasil. Untuk USB CP210x instal driver bila COM tidak muncul.
+- Rakit menurut [HARDWARE](HARDWARE.md). Gunakan pembagi tegangan MQ-2, common ground, adaptor 5 V 2 A serta kapasitor 470 µF. Periksa tegangan sebelum menyambungkan GPIO.
+- Salin `firmware/ThermoGuard_ESP32/secrets.example.h` menjadi `secrets.h`. Atur SSID/password, IPv4 Wi-Fi laptop broker (lihat `ipconfig`), port 1883, URL `/api/ingest`, source ID dan token. ID source juga dipakai sebagai deviceId oleh firmware.
 
-## A. Persiapan
-
-1. Pasang **Arduino IDE** dengan board package **ESP32** dan library **PubSubClient**, **DHT sensor library**, **Adafruit Unified Sensor**, dan **ESP32Servo**.
-2. Sambungkan ESP32 dan laptop broker ke jaringan Wi-Fi/hotspot **yang sama**.
-3. Buka `cmd`, jalankan `ipconfig`. Cari **IPv4 Wi-Fi laptop**, bukan alamat adapter virtual seperti WSL/Hyper-V.
-4. Salin `firmware/ThermoGuard_ESP32/secrets.example.h` menjadi `firmware/ThermoGuard_ESP32/secrets.h`, lalu isi:
-   - `WIFI_SSID` nama Wi-Fi sendiri;
-   - `WIFI_PASSWORD` password Wi-Fi sendiri;
-   - `MQTT_SERVER` IPv4 Wi-Fi laptop (misalnya `192.168.1.10`).
-5. **Jangan** mengunggah `secrets.h` atau kredensial Vercel/Telegram/operator ke GitHub.
-
-## B. Jalankan broker Mosquitto untuk demo LAN
-
-Dari terminal pada folder root repository:
-
-```bat
-"C:\Program Files\mosquitto\mosquitto.exe" -c "config\mosquitto.demo.conf" -v
+## Broker dan firmware
+Dari root repository:
+```bash
+mosquitto -c config/mosquitto.demo.conf -v
+mosquitto_sub -h localhost -p 1883 -t 'thermoguard/#' -v
 ```
+Pada Windows gunakan executable di `C:\Program Files\mosquitto\` bila belum masuk PATH. Pastikan tidak ada konflik port; izinkan koneksi LAN sesuai firewall. Konfigurasi demo anonim hanya untuk jaringan terisolasi.
 
-Contoh di atas mengikuti lokasi instalasi standar pada Windows. Jika port 1883 sedang dipakai oleh service Mosquitto, hentikan service tersebut secara sengaja atau sesuaikan konfigurasi (jangan mematikan layanan penting tanpa memeriksa).
+Buka sketch `ThermoGuard_ESP32.ino` di Arduino IDE, pilih ESP32 Dev Module/board yang sesuai dan port COM, compile/upload, buka Serial Monitor 115200. Pastikan MQ-2 sudah stabil di udara bersih sebelum reset yang memicu kalibrasi baseline. Validasi NTP/HTTP time sync, MQTT, dan log `[INGEST] HTTP 200/201`. Jangan gunakan sensor belum terkalibrasi untuk keputusan keselamatan nyata.
 
-> **Keamanan:** File contoh ini menggunakan `allow_anonymous true`, hanya tepat untuk uji di jaringan terisolasi. Port 9001 tidak boleh dibuka ke internet tanpa autentikasi dan pembatasan akses. Lihat [KEAMANAN.md](KEAMANAN.md).
-
-## C. Upload firmware ESP32
-
-1. Buka `firmware/ThermoGuard_ESP32/ThermoGuard_ESP32.ino` di Arduino IDE.
-2. Pilih board ESP32 yang sesuai dan COM port perangkat.
-3. Upload, kemudian buka **Serial Monitor 115200 baud**.
-4. Setelah pemanasan awal MQ-2 sesuai SOP (panduan awal tim menyebut **2–3 menit** di udara bersih), reset/tekan **EN** untuk menangkap baseline udara bersih sebelum pengujian. Waktu warm-up sensor yang memadai perlu divalidasi menurut perangkat sensor yang digunakan.
-5. Pastikan pesan Wi-Fi tersambung, koneksi broker berhasil, dan paket telemetri mulai terkirim.
-
-## D. Periksa paket MQTT
-
-Buka terminal lain:
-
-```bat
-"C:\Program Files\mosquitto\mosquitto_sub.exe" -h localhost -p 1883 -t "thermoguard/#" -v
+## Frontend dan backend
+```bash
+cd frontend
+npm ci
+npm test
 ```
+Node.js 24.x sesuai `package.json`. Untuk antarmuka statis lokal (fitur API tidak berjalan): `python -m http.server 8080` dari `frontend`, buka `http://localhost:8080`. Untuk backend, deploy project dengan root directory `frontend` di Vercel (atau jalankan lingkungan Vercel development yang dikonfigurasi). `frontend/.env.example` merupakan template, tidak boleh berisi secret nyata.
 
-Contoh pesan terdapat pada folder `examples/`.
-
-## E. Akses website dashboard
-
-Website publik: https://thermoguard-cps-kel2.vercel.app/
-
-Dokumen asli tim menggunakan **Cloudflare Quick Tunnel** untuk menghubungkan WebSocket Mosquitto dari laptop ke dashboard web:
-
-```powershell
-cloudflared tunnel --url http://localhost:9001
+Atur environment server: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (atau alias KV), `LOG_CURSOR_SECRET`, `LOG_CONTROL_KEY` masing-masing secret independen, `INGEST_SOURCES`, `LOG_RETENTION_DAYS`, `INGEST_RATE_LIMIT_PER_MINUTE`. Untuk fitur settings yang membutuhkan Redis TCP, atur `REDIS_URL` sesuai konfigurasi deployment. Contoh source mapping yang cocok dengan firmware:
+```json
+{"server-01":{"token":"REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_CHARS","devices":["server-01"],"source":"device"}}
 ```
+Ganti token contoh dengan nilai acak sungguhan dan sama persis pada `INGEST_TOKEN`. Tidak boleh menaruh env pada JavaScript publik. Contoh payload HTTPS: [sample-ingest.json](../examples/sample-ingest.json); sesuaikan `ts` dengan epoch saat uji (retensi 7 hari secara default).
 
-Kemudian pada menu pengaturan dashboard, isi hostname acak `.trycloudflare.com` (tanpa skema URL), protokol **WSS**, port **443**, path **/mqtt**, topik dasar **thermoguard**, sumber setpoint **Potensiometer ESP32**, dan ambang asap **5000** sebagaimana panduan tim.
+## Dashboard, MQTT dan Telegram
+Buka dashboard, pilih `/settings`: broker host LAN dengan WS port 9001 untuk halaman HTTP lokal; untuk HTTPS Vercel gunakan WSS port 443 via tunnel yang diamankan dengan autentikasi dan ACL. Topik dasar `thermoguard`, path `/mqtt` sesuai konfigurasi, setpoint potensiometer atau manual. Jangan expose broker anonim. Pastikan mode perangkat, bukan simulasi. `/history` untuk data Redis; aktifkan logging dengan operator key jika diperlukan.
 
-**Peringatan sangat penting:** Bila Mosquitto menggunakan `allow_anonymous true`, menjalankan tunnel ini berpotensi membuat broker dapat diakses pihak lain melalui URL publik. **Jangan jalankan konfigurasi anonim + tunnel untuk pemakaian umum**. Untuk demo singkat hanya gunakan data uji dan pertimbangkan autentikasi dan kebijakan akses sebelum menyalakan tunnel.
+Pada frontend snapshot GitHub, Telegram memerlukan dashboard aktif serta pengaturan Bot Token dan Chat ID lokal; tombol tes menguji pengiriman manual. Backend Telegram yang dijelaskan laporan belum tersedia dalam snapshot. Jangan memakai token nyata pada demo publik. Untuk deployment final, sinkronkan source serverless yang benar dan simpan token di server.
 
-Website dapat berada pada mode **simulasi**; pastikan status koneksi dan data aktual sebelum menyebutnya terhubung perangkat sungguhan.
-
-## F. Mode lokal
-
-Panduan asli menyebut menjalankan `python -m http.server 8080` di folder website lalu membuka `http://localhost:8080`. Cara itu **hanya mungkin setelah source/static build frontend tersedia di komputer**. Implementasi dashboard dapat memerlukan layanan backend tambahan untuk fitur tertentu. Kode frontend saat ini **belum tersedia** dalam repository starter ini.
-
-## G. Jika tidak tersambung
-
-- Tidak ada Wi-Fi: cek SSID/password dan daya ESP32.
-- Tidak ada MQTT: cek IP Wi-Fi laptop, port 1883, firewall, dan log Mosquitto. `localhost` **tidak bisa** dipakai sebagai alamat broker dari ESP32.
-- Port terpakai: pastikan tidak ada instance Mosquitto kedua.
-- Dashboard menulis simulasi / MQTT offline: cek host WebSocket, jenis protokol, port, path, dan status broker/tunnel.
-- Data gas tidak berubah: periksa tegangan output analog MQ-2 dan GPIO 34 **dengan aman**, pembagi tegangan, ground bersama, serta tahap warm-up dan baseline.
-- Waktu telemetri kosong: cek akses NTP/HTTP; firmware membutuhkan waktu epoch untuk mempublikasikan paket.
+## Troubleshooting
+| Gejala | Pemeriksaan |
+|---|---|
+| Port COM tidak tampil | Driver CP210x, kabel data, Device Manager |
+| Wi-Fi/MQTT gagal | SSID/password, IP LAN, port, firewall, broker |
+| Dashboard offline | WS/WSS, path, autentikasi, tunnel; nonaktifkan mode simulasi saat verifikasi |
+| HTTP 401/403 | Source ID, bearer token dan device ID harus sesuai mapping server |
+| HTTP 400/410 | Validasi schema, waktu epoch, retensi dan range sensor |
+| HTTP 503 | Environment Redis/logging dan koneksi database |
+| Reset servo/buzzer | Catu eksternal dan common ground; periksa wiring |
+| Data offline tidak pulih | Periksa waktu valid, kapasitas buffer, replay, dan HTTP ingest; kegagalan HTTPS tidak dijamin retry |

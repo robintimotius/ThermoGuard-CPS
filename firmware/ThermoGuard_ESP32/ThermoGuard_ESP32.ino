@@ -1,5 +1,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <PubSubClient.h>
 #include <DHT.h>
 #include <ESP32Servo.h>
@@ -9,14 +11,13 @@
 #include <sys/time.h>
 
 // ============================================================
-// THERMOGUARD CPS - ESP32 (MQ-2 GPIO 34, POT GPIO 35, DHT22 GPIO 4)
+// THERMOGUARD CPS - ESP32 (MQTT Lokal + Async HTTPS Ingest Vercel)
+// Revisi: Potensiometer resolusi 0.1 C menggunakan Temporal Median
+// 7-frame (280 ms) untuk menolak lonjakan Wi-Fi tanpa delay kunci.
 // ============================================================
 
-// Kredensial dan IP lokal tidak disimpan dalam Git.
-// Salin secrets.example.h menjadi secrets.h lalu sesuaikan isinya.
+// Konfigurasi lokal (salin secrets.example.h menjadi secrets.h).
 #include "secrets.h"
-
-// MQTT BROKER & TOPIK
 const char* MQTT_BASE_TOPIC = "thermoguard";
 
 String topicTelemetry;
@@ -31,20 +32,16 @@ String topicSync;
 #define MQ2_PIN          34
 #define POT_PIN          35
 
-// 0 = potensiometer belum dipasang (default manual)
-// 1 = potensiometer terpasang di GPIO 35
-#define POT_INSTALLED     1
-
-// 1 = pakai pembagi tegangan 27k + 27k di jalur AO MQ-2 ke GPIO 34
-// 0 = AO MQ-2 langsung tanpa pembagi tegangan
+#define POT_INSTALLED       1
 #define USE_MQ2_DIVIDER_27K 1
 
 const float FIXED_SETPOINT = 35.0f;
 const float POT_MIN_SETPOINT = 30.0f;
 const float POT_MAX_SETPOINT = 50.0f;
-const unsigned long POT_READ_INTERVAL_MS = 100;
-const float POT_EMA_ALPHA = 0.20f;
-const float POT_SETPOINT_DEADBAND_C = 0.25f;
+const unsigned long POT_READ_INTERVAL_MS = 40;
+const int POT_HISTORY_LEN = 7;
+const float POT_EMA_ALPHA = 0.25f;
+const float POT_SETPOINT_DEADBAND_C = 0.12f;
 
 #define DHT_PIN           4
 #define DHTTYPE       DHT22
@@ -69,7 +66,6 @@ const int SMOKE_CRITICAL = 25000;
 const float RO_FALLBACK = 4.50f;
 float roActive = RO_FALLBACK;
 
-// Pembatas laju naik & turun PPM agar bertahap dan tidak loncat ekstrem
 const float SMOKE_MAX_RISE_PER_SEC = 3500.0f;
 const float SMOKE_MAX_FALL_PER_SEC = 2200.0f;
 
@@ -93,8 +89,13 @@ unsigned long sampleIntervalMs = 2500;
 const unsigned long DHT_INTERVAL_MS = 2000;
 const unsigned long FAST_EVAL_INTERVAL_MS = 100;
 const unsigned long STATE_CONFIRM_MS = 250;
+const unsigned long SMOKE_WARNING_CONFIRM_MS = 1000;
+const unsigned long STATE_RECOVERY_MS = 2000;
+const float TEMP_HYSTERESIS_C = 0.5f;
 const unsigned long WIFI_RETRY_MS = 10000;
 const unsigned long MQTT_RETRY_MS = 5000;
+const uint8_t DHT_MAX_CONSECUTIVE_FAILS = 3;
+const unsigned long DHT_STALE_MS = 6500;
 
 // ============================================================
 // INISIALISASI OBJEK
@@ -107,7 +108,7 @@ DHT dht(DHT_PIN, DHTTYPE);
 Servo ventServo;
 
 // ============================================================
-// SYSTEM STATE & KONFIGURASI AKTIF
+// SYSTEM STATE & KONFIGURASI AKTIF (FSM)
 // ============================================================
 
 enum SystemState {
@@ -116,9 +117,24 @@ enum SystemState {
   STATE_CRITICAL
 };
 
+SystemState evaluateTemperatureState(SystemState previous, bool hasReading,
+                                     bool fresh, float temp, float setpoint);
+unsigned long getConfirmationMs(SystemState from, SystemState to,
+                                bool dhtFault, bool tempWarning);
+const char* stateName(SystemState state);
+
 SystemState currentState = STATE_NORMAL;
 SystemState candidateState = STATE_NORMAL;
 unsigned long candidateSince = 0;
+bool stateInitialized = false;
+SystemState temperatureState = STATE_NORMAL;
+unsigned long candidateConfirmMs = STATE_CONFIRM_MS;
+
+bool reasonDhtFault = false;
+bool reasonTempWarning = false;
+bool reasonTempCritical = false;
+bool reasonSmokeWarning = false;
+bool reasonSmokeCritical = false;
 
 SystemState lastServoState = STATE_CRITICAL;
 SystemState lastPublishedState = STATE_NORMAL;
@@ -129,12 +145,13 @@ int activeSmokeThreshold = SMOKE_WARNING;
 String activeConfigId = "";
 bool configNeedsAck = false;
 bool immediatePublishNeeded = false;
+bool potPublishNeeded = false;
 
-char bootId[16];
+char bootId[24];
 uint32_t sampleSeq = 0;
 
 // ============================================================
-// RING BUFFER OFFLINE (RAM ESP32)
+// STRUKTUR SAMPEL, RING BUFFER & ANTREAN ASYNC VERCEL
 // ============================================================
 
 struct TelemetrySample {
@@ -150,7 +167,10 @@ struct TelemetrySample {
   int smokeThreshold;
   int servo;
   bool buzzer;
+  bool isReplay;
   char led[8];
+  char status[12];
+  char eventType[16];
 };
 
 const int OFFLINE_BUFFER_MAX = 30;
@@ -160,6 +180,9 @@ int offlineTail = 0;
 int offlineCount = 0;
 bool syncRequested = false;
 
+QueueHandle_t vercelQueue = nullptr;
+TaskHandle_t vercelTaskHandle = nullptr;
+
 // ============================================================
 // VARIABEL SENSOR & WAKTU
 // ============================================================
@@ -168,11 +191,14 @@ unsigned long lastSensorRead = 0;
 unsigned long lastDhtRead = 0;
 unsigned long lastFastEval = 0;
 unsigned long lastImmediatePublish = 0;
+unsigned long lastPotPublish = 0;
 unsigned long lastWiFiAttempt = 0;
 unsigned long lastMQTTAttempt = 0;
 unsigned long lastPotRead = 0;
 unsigned long lastHttpTimeSync = 0;
 
+int potHistory[POT_HISTORY_LEN];
+int potHistoryIdx = 0;
 float potFilteredADC = 0.0f;
 int potRawADC = -1;
 bool potFilterInitialized = false;
@@ -194,6 +220,9 @@ float lastValidHum = 50.0f;
 float warningSetpoint = FIXED_SETPOINT;
 
 bool dhtValid = false;
+bool dhtHasValidReading = false;
+uint8_t dhtFailCount = 0;
+unsigned long lastDhtValidAt = 0;
 
 int mq2Raw = 0;
 int smokePPM = 0;
@@ -308,6 +337,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     if (extractJsonString(msg, "setpointMode", spMode)) {
       if (spMode == "potentiometer" && POT_INSTALLED == 1) {
         usePotentiometer = true;
+        potFilterInitialized = false;
       } else if (spMode == "manual") {
         usePotentiometer = false;
       }
@@ -509,8 +539,51 @@ void maintainMQTT(unsigned long now) {
 }
 
 // ============================================================
-// POTENSIOMETER (GPIO 35)
+// POTENSIOMETER (GPIO 35) - RESOLUSI 0.1 C + TEMPORAL MEDIAN
 // ============================================================
+
+int readPotCleanADC() {
+  const int N = 32;
+  int buf[N];
+  for (int i = 0; i < N; ++i) {
+    buf[i] = analogRead(POT_PIN);
+    delayMicroseconds(100);
+  }
+  for (int i = 1; i < N; ++i) {
+    int key = buf[i];
+    int j = i - 1;
+    while (j >= 0 && buf[j] > key) {
+      buf[j + 1] = buf[j];
+      j--;
+    }
+    buf[j + 1] = key;
+  }
+  uint32_t sum = 0;
+  for (int i = 8; i < N - 8; ++i) {
+    sum += (uint32_t)buf[i];
+  }
+  return (int)(sum / (N - 16));
+}
+
+int getTemporalMedianADC(int newSample) {
+  potHistory[potHistoryIdx] = newSample;
+  potHistoryIdx = (potHistoryIdx + 1) % POT_HISTORY_LEN;
+
+  int sorted[POT_HISTORY_LEN];
+  for (int i = 0; i < POT_HISTORY_LEN; ++i) {
+    sorted[i] = potHistory[i];
+  }
+  for (int i = 1; i < POT_HISTORY_LEN; ++i) {
+    int key = sorted[i];
+    int j = i - 1;
+    while (j >= 0 && sorted[j] > key) {
+      sorted[j + 1] = sorted[j];
+      j--;
+    }
+    sorted[j + 1] = key;
+  }
+  return sorted[POT_HISTORY_LEN / 2];
+}
 
 void updatePotSetpoint(unsigned long now) {
   if (!usePotentiometer || POT_INSTALLED == 0) {
@@ -523,15 +596,13 @@ void updatePotSetpoint(unsigned long now) {
   }
 
   lastPotRead = now;
-
-  uint32_t total = 0;
-  for (int i = 0; i < 16; ++i) {
-    total += analogRead(POT_PIN);
-    delayMicroseconds(200);
-  }
-  potRawADC = (int)(total / 16);
+  potRawADC = readPotCleanADC();
 
   if (!potFilterInitialized) {
+    for (int i = 0; i < POT_HISTORY_LEN; ++i) {
+      potHistory[i] = potRawADC;
+    }
+    potHistoryIdx = 0;
     potFilteredADC = (float)potRawADC;
     potFilterInitialized = true;
     warningSetpoint = POT_MIN_SETPOINT +
@@ -541,19 +612,22 @@ void updatePotSetpoint(unsigned long now) {
     return;
   }
 
-  potFilteredADC += POT_EMA_ALPHA * ((float)potRawADC - potFilteredADC);
+  // Ambil median dari 7 frame (280 ms) untuk menolak dip tegangan akibat burst Wi-Fi
+  int medianADC = getTemporalMedianADC(potRawADC);
+  potFilteredADC += POT_EMA_ALPHA * ((float)medianADC - potFilteredADC);
 
   float candidate = POT_MIN_SETPOINT +
     (POT_MAX_SETPOINT - POT_MIN_SETPOINT) * (potFilteredADC / 4095.0f);
 
   if (fabsf(candidate - warningSetpoint) >= POT_SETPOINT_DEADBAND_C) {
     warningSetpoint = roundf(candidate * 10.0f) / 10.0f;
+    potPublishNeeded = true;
     Serial.printf("[POT] ADC=%d, setpoint=%.1f C\n", potRawADC, warningSetpoint);
   }
 }
 
 // ============================================================
-// PEMBACAAN DHT22 & KONTROL AKTUATOR CEPAT + HISTERESIS
+// PEMBACAAN DHT22 & KONTROL AKTUATOR CEPAT + HISTERESIS (FSM)
 // ============================================================
 
 void updateDHTSensor(unsigned long now) {
@@ -568,13 +642,72 @@ void updateDHTSensor(unsigned long now) {
   dhtValid = isfinite(t) && isfinite(h);
 
   if (dhtValid) {
+    if (dhtFailCount > 0 || !dhtHasValidReading) {
+      Serial.printf("[DHT22] Data valid: %.1f C, %.1f %%RH\n", t, h);
+    }
+    dhtFailCount = 0;
+    dhtHasValidReading = true;
+    lastDhtValidAt = millis();
     temperature = t;
     humidity = h;
     lastValidTemp = t;
     lastValidHum = h;
   } else {
-    Serial.println("[DHT22] Gagal membaca sensor, memakai nilai valid terakhir.");
+    if (dhtFailCount < 255) dhtFailCount++;
+    Serial.printf("[DHT22] Gagal baca (%u/%u), sumber data: %s\n",
+                  (unsigned)dhtFailCount, (unsigned)DHT_MAX_CONSECUTIVE_FAILS,
+                  dhtHasValidReading ? "nilai terakhir (STALE)" : "BELUM ADA DATA VALID");
   }
+}
+
+bool isDhtFresh(unsigned long now) {
+  return dhtHasValidReading && dhtValid &&
+         (now - lastDhtValidAt < DHT_STALE_MS);
+}
+
+bool isDhtFault(unsigned long now) {
+  return !dhtHasValidReading ||
+         dhtFailCount >= DHT_MAX_CONSECUTIVE_FAILS ||
+         (now - lastDhtValidAt >= DHT_STALE_MS);
+}
+
+SystemState evaluateTemperatureState(SystemState previous, bool hasReading,
+                                     bool fresh, float temp, float setpoint) {
+  if (!hasReading) return STATE_NORMAL;
+  const float critical = setpoint + 7.0f;
+  SystemState next = STATE_NORMAL;
+  if (temp >= critical ||
+      (previous == STATE_CRITICAL && temp >= critical - TEMP_HYSTERESIS_C)) {
+    next = STATE_CRITICAL;
+  } else if (temp > setpoint ||
+             (previous >= STATE_WARNING && temp >= setpoint - TEMP_HYSTERESIS_C)) {
+    next = STATE_WARNING;
+  }
+  if (!fresh && next < previous) return previous;
+  return next;
+}
+
+unsigned long getConfirmationMs(SystemState from, SystemState to,
+                                bool dhtFault, bool tempWarning) {
+  if (to < from) return STATE_RECOVERY_MS;
+  if (to == STATE_WARNING && !dhtFault && !tempWarning) {
+    return SMOKE_WARNING_CONFIRM_MS;
+  }
+  return STATE_CONFIRM_MS;
+}
+
+const char* stateName(SystemState state) {
+  switch (state) {
+    case STATE_CRITICAL: return "CRITICAL";
+    case STATE_WARNING: return "WARNING";
+    default: return "NORMAL";
+  }
+}
+
+void logStateReasons() {
+  Serial.printf("[REASON] DHT_FAULT=%d TEMP_WARN=%d TEMP_CRIT=%d SMOKE_WARN=%d SMOKE_CRIT=%d\n",
+                reasonDhtFault, reasonTempWarning, reasonTempCritical,
+                reasonSmokeWarning, reasonSmokeCritical);
 }
 
 void updateActuators(unsigned long now) {
@@ -625,14 +758,10 @@ void evaluateStateAndActuators(unsigned long now) {
   lpgPPM   = (int)roundf(smoothedLpgPPM);
   coPPM    = (int)roundf(smoothedCoPPM);
 
-  float criticalSetpoint = warningSetpoint + 7.0f;
-
-  // Ambang WARNING memakai activeSmokeThreshold (default 5000 ppm)
   int smokeWarnTrigger = (currentState >= STATE_WARNING)
     ? (int)(activeSmokeThreshold * 0.85f)
     : activeSmokeThreshold;
 
-  // Ambang CRITICAL di atas WARNING (default 25000 ppm) agar bertahap Normal -> Warning -> Critical
   int baseSmokeCritical = (activeSmokeThreshold * 4 > SMOKE_CRITICAL)
     ? (activeSmokeThreshold * 4)
     : SMOKE_CRITICAL;
@@ -641,29 +770,45 @@ void evaluateStateAndActuators(unsigned long now) {
     ? (int)(baseSmokeCritical * 0.85f)
     : baseSmokeCritical;
 
-  bool critical =
-    smokePPM >= smokeCritTrigger ||
-    (dhtValid && lastValidTemp >= criticalSetpoint);
+  temperatureState = evaluateTemperatureState(temperatureState,
+      dhtHasValidReading, isDhtFresh(now), lastValidTemp, warningSetpoint);
 
-  bool warning =
-    !dhtValid ||
-    (dhtValid && lastValidTemp > warningSetpoint) ||
-    smokePPM >= smokeWarnTrigger;
+  reasonDhtFault = isDhtFault(now);
+  reasonTempWarning = temperatureState >= STATE_WARNING;
+  reasonTempCritical = temperatureState == STATE_CRITICAL;
+  reasonSmokeWarning = smokePPM >= smokeWarnTrigger;
+  reasonSmokeCritical = smokePPM >= smokeCritTrigger;
 
-  SystemState measuredState = STATE_NORMAL;
-  if (critical) {
-    measuredState = STATE_CRITICAL;
-  } else if (warning) {
-    measuredState = STATE_WARNING;
-  }
+  const bool critical = reasonTempCritical || reasonSmokeCritical;
+  const bool warning = reasonDhtFault || reasonTempWarning || reasonSmokeWarning;
 
-  if (measuredState != candidateState) {
+  SystemState measuredState = critical ? STATE_CRITICAL :
+                              warning ? STATE_WARNING : STATE_NORMAL;
+
+  if (!stateInitialized) {
+    stateInitialized = true;
+    currentState = measuredState;
     candidateState = measuredState;
     candidateSince = now;
-  }
+    Serial.printf("[STATE] INIT -> %s\n", stateName(currentState));
+    logStateReasons();
+  } else {
+    const unsigned long requiredMs = getConfirmationMs(currentState,
+        measuredState, reasonDhtFault, reasonTempWarning);
 
-  if (candidateState != currentState && (now - candidateSince >= STATE_CONFIRM_MS)) {
-    currentState = candidateState;
+    if (measuredState != candidateState || requiredMs != candidateConfirmMs) {
+      candidateState = measuredState;
+      candidateConfirmMs = requiredMs;
+      candidateSince = now;
+    }
+
+    if (candidateState != currentState &&
+        now - candidateSince >= candidateConfirmMs) {
+      Serial.printf("[STATE] %s -> %s\n", stateName(currentState),
+                    stateName(candidateState));
+      currentState = candidateState;
+      logStateReasons();
+    }
   }
 
   updateActuators(now);
@@ -674,14 +819,13 @@ void evaluateStateAndActuators(unsigned long now) {
 }
 
 void logSensorSummary() {
-  const char* name =
-    currentState == STATE_NORMAL ? "NORMAL" :
-    currentState == STATE_WARNING ? "WARNING" :
-    "CRITICAL";
+  const char* name = stateName(currentState);
+  const char* dhtStatus = !dhtHasValidReading ? "NO_DATA" :
+                         isDhtFresh(millis()) ? "VALID" : "STALE";
 
   Serial.printf(
     "[DATA] Temp=%.1f C, RH=%.1f %%, Set=%.1f C (%s), "
-    "Smoke~%d/%d, LPG~%d, CO~%d (ADC=%d), Status=%s, Servo=%d\n",
+    "Smoke~%d/%d, LPG~%d, CO~%d (ADC=%d), Status=%s, Servo=%d, DHT=%s, Fail=%u\n",
     lastValidTemp,
     lastValidHum,
     warningSetpoint,
@@ -692,12 +836,15 @@ void logSensorSummary() {
     coPPM,
     mq2Raw,
     name,
-    currentServoAngle
+    currentServoAngle,
+    dhtStatus,
+    (unsigned)dhtFailCount
   );
+  logStateReasons();
 }
 
 // ============================================================
-// BUFFER & PUBLISH TELEMETRY SESUAI SKEMA VERCEL + LPG/CO
+// BUFFER, MQTT LOKAL & ASYNC HTTPS VERCEL (CORE 0 TASK)
 // ============================================================
 
 void pushOfflineBuffer(const TelemetrySample& s) {
@@ -710,7 +857,9 @@ void pushOfflineBuffer(const TelemetrySample& s) {
   }
 }
 
-bool sendSampleJSON(const TelemetrySample& s, bool isReplay, int remainingBuffer) {
+bool sendSampleMQTT(const TelemetrySample& s, bool isReplay, int remainingBuffer) {
+  if (!mqttClient.connected()) return false;
+
   char configPart[96] = "";
   if (activeConfigId.length() > 0) {
     snprintf(configPart, sizeof(configPart), ",\"configId\":\"%s\"", activeConfigId.c_str());
@@ -754,12 +903,103 @@ bool sendSampleJSON(const TelemetrySample& s, bool isReplay, int remainingBuffer
   );
 
   if (mqttClient.publish(topicTelemetry.c_str(), payload)) {
-    lastPublishedState = currentState;
     Serial.print("[MQTT] Terkirim: ");
     Serial.println(payload);
     return true;
   }
   return false;
+}
+
+bool sendSampleVercelBlocking(const TelemetrySample& s) {
+  if (WiFi.status() != WL_CONNECTED) return false;
+
+  float safeTemp = constrain(s.temperature, -40.0f, 80.0f);
+  float safeHum  = constrain(s.humidity, 0.0f, 100.0f);
+  int   safeSmoke = constrain(s.smoke, 0, 100000);
+  float safeSet  = constrain(s.setpoint, 0.0f, 80.0f);
+  int   safeServo = constrain(s.servo, 0, 180);
+  const char* evType = s.isReplay ? "BUFFER_SYNC" : s.eventType;
+
+  char payload[384];
+  snprintf(
+    payload,
+    sizeof(payload),
+    "{\"eventId\":\"%s\","
+    "\"deviceId\":\"%s\","
+    "\"ts\":%llu,"
+    "\"temperature\":%.1f,"
+    "\"humidity\":%.1f,"
+    "\"smoke\":%d,"
+    "\"setpoint\":%.1f,"
+    "\"status\":\"%s\","
+    "\"eventType\":\"%s\","
+    "\"source\":\"device\","
+    "\"replay\":%s,"
+    "\"actuators\":{\"servo\":%d,\"buzzer\":%s,\"led\":\"%s\"}}",
+    s.id,
+    INGEST_SOURCE_ID,
+    s.ts,
+    safeTemp,
+    safeHum,
+    safeSmoke,
+    safeSet,
+    s.status,
+    evType,
+    s.isReplay ? "true" : "false",
+    safeServo,
+    s.buzzer ? "true" : "false",
+    s.led
+  );
+
+  WiFiClientSecure secureClient;
+  secureClient.setInsecure();
+
+  HTTPClient http;
+  http.setTimeout(3500);
+  http.setReuse(false);
+
+  if (!http.begin(secureClient, VERCEL_INGEST_URL)) {
+    Serial.println("[INGEST] Gagal inisialisasi koneksi HTTPS.");
+    return false;
+  }
+
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("x-ingest-source", INGEST_SOURCE_ID);
+  String authHeader = String("Bearer ") + INGEST_TOKEN;
+  http.addHeader("Authorization", authHeader);
+
+  int httpCode = http.POST((uint8_t*)payload, strlen(payload));
+  if (httpCode > 0) {
+    String resp = http.getString();
+    Serial.printf("[INGEST] HTTP %d: %s\n", httpCode, resp.c_str());
+    http.end();
+    return (httpCode == 200 || httpCode == 201);
+  } else {
+    Serial.printf("[INGEST] Error HTTP: %s\n", http.errorToString(httpCode).c_str());
+    http.end();
+    return false;
+  }
+}
+
+void vercelIngestTask(void* parameter) {
+  TelemetrySample item;
+  for (;;) {
+    if (xQueueReceive(vercelQueue, &item, portMAX_DELAY) == pdTRUE) {
+      if (WiFi.status() == WL_CONNECTED) {
+        sendSampleVercelBlocking(item);
+      }
+      vTaskDelay(pdMS_TO_TICKS(10));
+    }
+  }
+}
+
+void enqueueVercelSample(const TelemetrySample& s) {
+  if (vercelQueue == nullptr) return;
+  if (xQueueSend(vercelQueue, &s, 0) != pdTRUE) {
+    TelemetrySample dropped;
+    xQueueReceive(vercelQueue, &dropped, 0);
+    xQueueSend(vercelQueue, &s, 0);
+  }
 }
 
 void flushOfflineBuffer() {
@@ -770,16 +1010,61 @@ void flushOfflineBuffer() {
 
   while (offlineCount > 0 && mqttClient.connected()) {
     TelemetrySample s = offlineBuffer[offlineTail];
+    s.isReplay = true;
     int nextCount = offlineCount - 1;
-    if (sendSampleJSON(s, true, nextCount)) {
+    if (sendSampleMQTT(s, true, nextCount)) {
+      enqueueVercelSample(s);
       offlineTail = (offlineTail + 1) % OFFLINE_BUFFER_MAX;
       offlineCount = nextCount;
-      delay(20);
+      delay(5);
     } else {
       break;
     }
   }
   syncRequested = false;
+}
+
+TelemetrySample buildCurrentSample(bool isStateChange) {
+  sampleSeq++;
+  TelemetrySample s;
+  snprintf(s.id, sizeof(s.id), "%s-%lu", bootId, (unsigned long)sampleSeq);
+  s.ts = getEpochMillis();
+  s.temperature = lastValidTemp;
+  s.humidity = lastValidHum;
+  s.smoke = smokePPM;
+  s.lpg = lpgPPM;
+  s.co = coPPM;
+  s.setpoint = warningSetpoint;
+  s.isPotMode = usePotentiometer;
+  s.smokeThreshold = activeSmokeThreshold;
+  s.servo = currentServoAngle;
+  s.buzzer = currentBuzzerOn;
+  s.isReplay = false;
+
+  const char* ledColor =
+    currentState == STATE_NORMAL ? "green" :
+    currentState == STATE_WARNING ? "yellow" :
+    "red";
+  strcpy(s.led, ledColor);
+  strcpy(s.status, stateName(currentState));
+
+  if (sampleSeq == 1) {
+    strcpy(s.eventType, "DEVICE_BOOT");
+  } else if (isStateChange) {
+    strcpy(s.eventType, "STATE_CHANGE");
+  } else {
+    strcpy(s.eventType, "TELEMETRY");
+  }
+  return s;
+}
+
+void publishPotUpdateMQTT() {
+  if (!mqttClient.connected()) return;
+  uint64_t tsMillis = getEpochMillis();
+  if (tsMillis == 0) return;
+
+  TelemetrySample s = buildCurrentSample(false);
+  sendSampleMQTT(s, false, offlineCount);
 }
 
 void publishTelemetry() {
@@ -796,32 +1081,18 @@ void publishTelemetry() {
     }
   }
 
-  sampleSeq++;
-  TelemetrySample s;
-  snprintf(s.id, sizeof(s.id), "%s-%lu", bootId, (unsigned long)sampleSeq);
-  s.ts = tsMillis;
-  s.temperature = lastValidTemp;
-  s.humidity = lastValidHum;
-  s.smoke = smokePPM;
-  s.lpg = lpgPPM;
-  s.co = coPPM;
-  s.setpoint = warningSetpoint;
-  s.isPotMode = usePotentiometer;
-  s.smokeThreshold = activeSmokeThreshold;
-  s.servo = currentServoAngle;
-  s.buzzer = currentBuzzerOn;
+  bool isStateChange = (currentState != lastPublishedState);
+  TelemetrySample s = buildCurrentSample(isStateChange);
+  lastPublishedState = currentState;
 
-  const char* ledColor =
-    currentState == STATE_NORMAL ? "green" :
-    currentState == STATE_WARNING ? "yellow" :
-    "red";
-  strcpy(s.led, ledColor);
-
-  if (WiFi.status() == WL_CONNECTED && mqttClient.connected()) {
-    if (offlineCount > 0) {
+  if (WiFi.status() == WL_CONNECTED) {
+    if (offlineCount > 0 && mqttClient.connected()) {
       flushOfflineBuffer();
     }
-    if (!sendSampleJSON(s, false, offlineCount)) {
+    bool mqttOk = sendSampleMQTT(s, false, offlineCount);
+    enqueueVercelSample(s);
+
+    if (!mqttOk && !mqttClient.connected()) {
       pushOfflineBuffer(s);
     }
   } else {
@@ -839,7 +1110,8 @@ void setup() {
   delay(300);
 
   uint32_t chipHex = (uint32_t)(ESP.getEfuseMac() & 0xFFFF);
-  snprintf(bootId, sizeof(bootId), "boot-%04x", (unsigned int)chipHex);
+  uint32_t randHex = (uint32_t)(esp_random() & 0xFFFF);
+  snprintf(bootId, sizeof(bootId), "boot-%04x%04x", (unsigned int)chipHex, (unsigned int)randHex);
 
   topicTelemetry = String(MQTT_BASE_TOPIC) + "/telemetry";
   topicConfig    = String(MQTT_BASE_TOPIC) + "/config";
@@ -888,19 +1160,30 @@ void setup() {
   mqttClient.setKeepAlive(15);
   mqttClient.setBufferSize(1024);
 
+  vercelQueue = xQueueCreate(32, sizeof(TelemetrySample));
+  xTaskCreatePinnedToCore(
+    vercelIngestTask,
+    "VercelIngest",
+    8192,
+    nullptr,
+    1,
+    &vercelTaskHandle,
+    0
+  );
+
   calibrateMQ2Baseline();
 
   unsigned long now = millis();
   updatePotSetpoint(now);
   updateDHTSensor(now);
+  now = millis();
   evaluateStateAndActuators(now);
-  candidateState = currentState;
-  candidateSince = now;
+  lastFastEval = now;
   logSensorSummary();
   lastSensorRead = now;
   lastPublishedState = currentState;
 
-  Serial.println("[SYSTEM] Local control aktif.");
+  Serial.println("[SYSTEM] Local FSM + Async Vercel Ingest aktif.");
 }
 
 // ============================================================
@@ -911,26 +1194,34 @@ void loop() {
   unsigned long now = millis();
 
   updatePotSetpoint(now);
-  maintainWiFi(now);
-  maintainMQTT(now);
-
-  if (syncRequested) {
-    flushOfflineBuffer();
-  }
-
   updateDHTSensor(now);
-
+  now = millis();
   if (now - lastFastEval >= FAST_EVAL_INTERVAL_MS) {
     lastFastEval = now;
     evaluateStateAndActuators(now);
   }
 
-  if (immediatePublishNeeded && mqttClient.connected() && (now - lastImmediatePublish >= 250)) {
+  maintainWiFi(millis());
+  maintainMQTT(millis());
+  if (syncRequested) {
+    flushOfflineBuffer();
+  }
+  now = millis();
+
+  if (immediatePublishNeeded && WiFi.status() == WL_CONNECTED && (now - lastImmediatePublish >= 250)) {
     immediatePublishNeeded = false;
+    potPublishNeeded = false;
     lastImmediatePublish = now;
     lastSensorRead = now;
     logSensorSummary();
     publishTelemetry();
+  }
+
+  // Kirim pembaruan instan ke dashboard saat potensio digeser >= 0.12 C
+  if (potPublishNeeded && (now - lastPotPublish >= 150)) {
+    potPublishNeeded = false;
+    lastPotPublish = now;
+    publishPotUpdateMQTT();
   }
 
   if (configNeedsAck && mqttClient.connected()) {

@@ -1,0 +1,10 @@
+# Local credentials and generated files
+secrets.h
+.env
+.env.*
+!.env.example
+node_modules/
+.vercel/
+.pio/
+*.bin
+*.elf

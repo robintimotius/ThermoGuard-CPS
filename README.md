@@ -1,210 +1,100 @@
 # ThermoGuard-CPS
 
-**Sistem Monitoring dan Proteksi Ruang Server Berbasis Cyber-Physical System (CPS) Menggunakan ESP32 dan MQTT**
+**ThermoGuard: Smart Environmental and Safety System** — Proyek Sistem Siber Fisis, Kelompok 2, Elektronika dan Instrumentasi, FMIPA UGM, 2026.
 
-Proyek mata kuliah **Sistem Siber Fisis — Kelompok 2**. ThermoGuard memantau suhu, kelembapan, dan estimasi parameter gas dari sensor MQ-2, kemudian mengendalikan aktuator secara **lokal** pada ESP32. Telemetri dipublikasikan melalui **MQTT** dan dapat dipantau melalui dashboard web.
+[Dashboard Vercel](https://thermoguard-cps-kel2.vercel.app/) · [Video demonstrasi (Google Drive)](https://drive.google.com/drive/folders/1wHHd75uZQsevJ2sM6BOuGjBGB4bSS9Jw)
 
-**Demo dashboard:** https://thermoguard-cps-kel2.vercel.app/
+## 1. Deskripsi proyek
+ThermoGuard adalah prototipe monitoring lingkungan dan proteksi ruang server/laboratorium berbasis ESP32. DHT22 mengukur suhu dan kelembapan; MQ-2 menyediakan estimasi asap, LPG dan CO. ESP32 mengevaluasi ambang secara lokal dan menggerakkan servo ventilasi, buzzer serta LED tanpa mengandalkan dashboard. Telemetri MQTT ditampilkan secara real-time; jalur HTTPS terpisah mengirim event ke API Vercel untuk riwayat Redis. RAM ring buffer mendukung replay data ketika MQTT kembali tersambung.
 
-> **Status Proyek:** ThermoGuard-CPS telah direalisasikan dalam bentuk purwarupa fisik yang terintegrasi dengan dashboard monitoring berbasis web. Repository ini mencakup firmware ESP32, source code frontend dan backend, konfigurasi MQTT, dokumentasi arsitektur, panduan pengoperasian, serta dokumentasi implementasi dan pengujian.
+Prototipe pendidikan ini bukan perangkat keselamatan tersertifikasi. PPM MQ-2 merupakan estimasi, bukan pengukuran selektif tiga gas.
 
-## 1. Tujuan
-
-- Memantau kondisi lingkungan ruang server secara real-time.
-- Menjalankan respons peringatan dan pengendalian ventilasi pada ESP32, termasuk saat koneksi MQTT terputus.
-- Mengirim telemetri sensor dan aktuator ke dashboard.
-- Menyimpan sementara maksimal **30 sampel telemetri di RAM** saat tidak dapat mengirim ke broker, lalu mengirim ulang setelah tersambung kembali. Buffer RAM bukan penyimpanan permanen.
-
-## 2. Komponen dan teknologi
-
-| Kategori | Teknologi / perangkat |
-| --- | --- |
-| Mikrokontroler | ESP32 |
-| Sensor suhu/kelembapan | DHT22 |
-| Sensor gas | MQ-2 (estimasi asap, LPG, dan CO menggunakan kurva dalam firmware) |
-| Masukan setpoint | Potensiometer pada GPIO 35 |
-| Aktuator | Servo ventilasi, buzzer, LED hijau/kuning/merah |
-| Komunikasi | Wi-Fi, MQTT (PubSubClient) |
-| Broker lokal | Eclipse Mosquitto |
-| Akses dashboard | Web dashboard dideploy ke Vercel; konfigurasi yang disediakan menggunakan Cloudflare Tunnel untuk WebSocket |
-| Firmware | Arduino IDE / Arduino framework untuk ESP32 |
-
-**Catatan:** Estimasi konsentrasi gas dari satu MQ-2 adalah pendekatan eksperimental; tidak setara dengan alat ukur gas tersertifikasi. ThermoGuard adalah purwarupa pendidikan, bukan perangkat keselamatan kebakaran yang tersertifikasi.
-
-## 3. Arsitektur singkat
-
+## 2. Arsitektur sistem
 ```mermaid
 flowchart LR
-    S1[Sensor DHT22] --> E[ESP32: sensor + logika proteksi]
-    S2[Sensor MQ-2] --> E
-    P[Potensiometer] --> E
-    E --> A[LED, buzzer, servo]
-    E <-->|Wi-Fi / MQTT| M[Mosquitto di laptop]
-    M <-->|WebSocket melalui tunnel saat dipakai| W[Dashboard web di Vercel]
+    S[DHT22 / MQ-2 / potensiometer] --> E[ESP32: filter dan FSM]
+    E --> A[Servo / buzzer / LED]
+    A --> L[Lingkungan fisik]
+    L --> S
+    E <--> B[Mosquitto TCP 1883]
+    B <-->|WS 9001 / WSS 443| W[Dashboard Vercel]
+    E --> R[RAM FIFO 30 sampel]
+    R --> E
+    E --> Q[FreeRTOS queue 32]
+    Q --> I[HTTPS /api/ingest]
+    I --> D[Redis]
+    D --> H[Riwayat bersama]
+    W --> T[Telegram Bot API]
 ```
+Kode frontend yang tersedia menggunakan notifikasi Telegram dari browser. Laporan akhir menjelaskan notifikasi serverless; source serverless Telegram final belum tersedia pada snapshot GitHub yang diaudit. Lihat [arsitektur](docs/ARSITEKTUR.md) dan [catatan sinkronisasi](docs/SINKRONISASI_FINAL.md).
 
-Kontrol aktuator dilakukan **di perangkat**, sehingga tidak bergantung pada browser untuk menilai kondisi. Rincian ada di [docs/ARSITEKTUR.md](docs/ARSITEKTUR.md).
+## 3. Hardware dan software
+| Komponen | Spesifikasi |
+|---|---|
+| ESP32 | DevKitC V4, ESP32-WROOM-32, Wi-Fi 2,4 GHz |
+| Sensor | DHT22 GPIO 4; MQ-2 GPIO 34 (pembagi 27 kΩ + 27 kΩ) |
+| Setpoint | Potensiometer 10 kΩ GPIO 35 |
+| Aktuator | SG90 GPIO 25; active buzzer GPIO 19; LED hijau/kuning/merah GPIO 21/18/16 |
+| Catu daya | 5 V 2 A, USB Type-C breakout, Elco 470 µF, common ground; perfboard |
+| Firmware | Arduino IDE, ESP32 Arduino core, PubSubClient, DHT sensor library, Adafruit Unified Sensor, ESP32Servo; WiFi, WiFiClientSecure, HTTPClient, FreeRTOS bawaan core |
+| Web | HTML5/CSS3/Vanilla JS, MQTT.js, Node.js 24.x, Vercel, ioredis; jsdom untuk pengujian |
+| Infrastruktur | Eclipse Mosquitto 2.1.4 (versi uji), Redis/Upstash, Cloudflare Tunnel, Telegram Bot API |
 
-## 4. Cara kerja kondisi proteksi
+Lihat [hardware](docs/HARDWARE.md) untuk pemetaan komponen dan [frontend/package.json](frontend/package.json) untuk dependensi Node.
 
-| Kondisi | Pemicu utama firmware | Servo | LED | Buzzer |
-| --- | --- | --- | --- | --- |
-| **NORMAL** | Kondisi tidak memenuhi Warning / Critical | 0° | Hijau | Mati |
-| **WARNING** | Suhu melebihi setpoint; estimasi asap melewati ambang Warning; atau pembacaan DHT22 tidak valid | 45° | Kuning | Bunyi berkedip |
-| **CRITICAL** | Suhu minimal setpoint + 7 °C; atau estimasi asap melewati ambang Critical | 90° | Merah | Menyala |
-
-Setpoint awal adalah **35 °C**, dapat diatur melalui potensiometer dalam rentang **30–50 °C**. Ambang asap awal untuk Warning adalah **5000 ppm (estimasi)**; Critical menggunakan sedikitnya **25000 ppm (estimasi)**. Firmware juga memakai konfirmasi perubahan status dan hysteresis untuk mengurangi perpindahan status yang terlalu cepat. Lihat [docs/ARSITEKTUR.md](docs/ARSITEKTUR.md) untuk kondisi detail.
-
-## 5. Susunan Folder
-
+## 4. Struktur repository
 ```text
-ThermoGuard-CPS/
-├── README.md
-├── CONTRIBUTING.md
-├── firmware/
-│   └── ThermoGuard_ESP32/
-│       ├── ThermoGuard_ESP32.ino
-│       └── secrets.example.h
-├── frontend/
-│   ├── api/
-│   ├── assets/
-│   ├── examples/
-│   ├── server/
-│   ├── tests/
-│   ├── index.html
-│   ├── history.html
-│   ├── settings.html
-│   ├── package.json
-│   ├── package-lock.json
-│   ├── vercel.json
-│   └── README.md
-├── config/
-│   └── mosquitto.demo.conf
-├── examples/
-│   ├── sample-telemetry.json
-│   └── sample-config.json
-├── docs/
-│   ├── ARSITEKTUR.md
-│   ├── GITHUB.md
-│   ├── HARDWARE.md
-│   ├── SETUP.md
-│   ├── MQTT_API.md
-│   ├── PENGUJIAN.md
-│   ├── KEAMANAN.md
-│   └── PANDUAN_ASLI_DISANITASI.txt
-└── assets/
-    ├── prototype-rangkaian.webp
-    ├── prototype-tampak-depan.webp
-    ├── dashboard-normal.png
-    └── README.md
+firmware/ThermoGuard_ESP32/  Firmware final dan contoh secrets.h
+frontend/                  Dashboard, API, Redis, tests, package-lock.json
+config/                    Konfigurasi Mosquitto demo
+examples/                  Contoh konfigurasi, MQTT dan HTTPS ingest
+assets/                    Foto prototipe dan dashboard
+docs/                     Arsitektur, hardware, setup, API, pengujian, keamanan
 ```
 
-Dokumentasi pengembangan dashboard tersedia pada [frontend/README.md](frontend/README.md).
+## 5. Instalasi
+1. Clone repository `git clone https://github.com/robintimotius/ThermoGuard-CPS.git`.
+2. Instal Arduino IDE, ESP32 board package dan pustaka pada bagian 3. Salin `secrets.example.h` menjadi `secrets.h` dalam folder sketch; isi Wi-Fi, IP broker, URL ingest, ID dan token pribadi. Jangan commit secrets.
+3. Instal Mosquitto dan sambungkan laptop serta ESP32 pada jaringan yang sama. Jalankan `mosquitto -c config/mosquitto.demo.conf -v` dari root (gunakan path executable yang sesuai). Konfigurasi anonim hanya untuk LAN terisolasi.
+4. Untuk frontend: `cd frontend`, `npm ci`, lalu `npm test`. Deploy folder `frontend` sebagai root project Vercel. Atur environment variables server sesuai `frontend/.env.example` serta contoh konfigurasi ingest pada [panduan](docs/SETUP.md).
+5. Upload sketch `firmware/ThermoGuard_ESP32/ThermoGuard_ESP32.ino` melalui Arduino IDE ke ESP32 dan buka Serial Monitor 115200 baud.
 
-```
+## 6. Menjalankan sistem
+- Siapkan sensor MQ-2 pada udara bersih dan lakukan warm-up sesuai sensor sebelum baseline saat boot.
+- Pantau MQTT menggunakan `mosquitto_sub -h localhost -p 1883 -t "thermoguard/#" -v`.
+- Hubungkan dashboard ke broker melalui WS lokal atau WSS yang telah diamankan, topik `thermoguard`, pilih sumber setpoint. Pastikan mode data perangkat, bukan simulasi.
+- Aktifkan pencatatan riwayat sesuai pengaturan server/operator. Buka `/history` untuk memeriksa event, dan `/settings` untuk pengaturan.
+- Pengaturan Telegram browser mengikuti implementasi saat ini; untuk Telegram backend gunakan source deployment final setelah diverifikasi.
 
-## 6. Instalasi singkat
+| State | Pemicu default (prioritas tertinggi dahulu) | Servo | LED | Buzzer |
+|---|---|---:|---|---|
+| CRITICAL | Suhu ≥ setpoint + 7 °C atau asap ≥ 25000 ppm | 90° | Merah | Kontinu |
+| WARNING | Suhu > setpoint atau asap ≥ 5000 ppm atau DHT22 fault | 45° | Kuning | Intermittent |
+| NORMAL | Tidak ada pemicu aktif | 0° | Hijau | Mati |
 
-1. Instal **Arduino IDE**, dukungan board **ESP32 by Espressif Systems**, dan library **PubSubClient**, **DHT sensor library**, **Adafruit Unified Sensor** (dependensi yang umum untuk DHT), serta **ESP32Servo**.
-2. Salin `firmware/ThermoGuard_ESP32/secrets.example.h` menjadi `secrets.h` **di folder yang sama**; isi nama Wi-Fi, kata sandi, dan IPv4 lokal laptop yang menjalankan Mosquitto. **Jangan commit** `secrets.h`.
-3. Buka `firmware/ThermoGuard_ESP32/ThermoGuard_ESP32.ino`, pilih board dan port ESP32, lalu upload.
-4. Jalankan Mosquitto pada laptop di jaringan yang sama dengan ESP32; gunakan contoh konfigurasi lokal pada folder `config/` **hanya untuk pengujian terisolasi**.
-5. Cek data melalui `mosquitto_sub` pada topik `thermoguard/#`. Untuk dashboard web Vercel, ikuti konfigurasi WebSocket/Tunnel yang didokumentasikan pada [docs/SETUP.md](docs/SETUP.md).
-6. Lakukan pemanasan sensor MQ-2 di udara bersih sesuai prosedur pengujian sebelum memulai demonstrasi.
+Firmware menerapkan histeresis dan debounce; ambang asap kritis mengikuti `max(25000, 4 × ambang warning)` jika konfigurasi diubah. Setpoint potensiometer 30–50 °C; default manual 35 °C. Detail: [MQTT API](docs/MQTT_API.md), [setup](docs/SETUP.md).
 
-Panduan lengkap Windows: **[docs/SETUP.md](docs/SETUP.md)**. Untuk mengunggah proyek ini, baca **[docs/GITHUB.md](docs/GITHUB.md)**.
+## 7. Cara pengujian
+Jalankan uji sensor, transisi tiga state dengan perubahan setpoint/sumber suhu yang aman, daya servo dan buzzer, telemetri MQTT, riwayat Redis, notifikasi Telegram dan putus-sambung jaringan. Catat parameter serta event aktual. Hindari api terbuka dan paparan gas mudah terbakar. Jalankan pula `npm test` pada frontend. Lihat [prosedur dan hasil](docs/PENGUJIAN.md).
 
-## 7. MQTT
+## 8. Hasil utama proyek
+Berdasarkan laporan akhir, tujuh skenario pada Tabel 4.1 dinyatakan berhasil: NORMAL, WARNING, CRITICAL, telemetri/dashboard, daya simultan, Telegram, dan edge autonomy dengan pemulihan buffer. Gambar 4.1–4.3 mencatat telemetri normal, transisi WARNING, dan replay FIFO. Contoh hasil NORMAL: suhu 26,9–27,0 °C, setpoint 30,2 °C, estimasi asap 18 ppm. Pada pengujian WARNING akibat suhu, setpoint 30,1 °C dilampaui pada 30,4–31,0 °C. Pada CRITICAL, suhu 37,3 °C dengan setpoint 30,1 °C. Pengujian jaringan mencatat tujuh event replay (akhiran paket 1111–1117) lalu TELEMETRY (1118). Tidak ada klaim validasi akurasi gas atau jaminan tanpa kehilangan data pada semua kondisi.
 
-| Topik | Arah | Peran |
-| --- | --- | --- |
-| `thermoguard/telemetry` | ESP32 → broker | Data sensor, mode, nilai setpoint, aktuator, metadata buffer |
-| `thermoguard/config` | broker → ESP32 | Konfigurasi mode dan ambang melalui JSON |
-| `thermoguard/sync` | broker → ESP32 | Meminta pengiriman ulang buffer saat tersambung |
+Bukti awal yang sudah ada:
+![Dashboard NORMAL](assets/dashboard-normal.png)
 
-Lihat [docs/MQTT_API.md](docs/MQTT_API.md) dan contoh JSON di folder `examples/`.
+![Prototipe](assets/prototype-tampak-depan.webp)
 
-## 8. Bukti Implementasi dan Pengujian
+## 9. Video demonstrasi
+[Video demonstrasi proyek – folder Google Drive dari laporan akhir, halaman 41](https://drive.google.com/drive/folders/1wHHd75uZQsevJ2sM6BOuGjBGB4bSS9Jw). Akses folder perlu dipastikan oleh pemilik sebelum pengumpulan.
 
-Purwarupa ThermoGuard-CPS telah direalisasikan dalam bentuk perangkat fisik yang terintegrasi dengan dashboard monitoring berbasis web melalui komunikasi MQTT.
+## 10. Anggota kelompok dan kontribusi
+| Anggota | Kontribusi menurut laporan akhir |
+|---|---|
+| Dafinda Syakilla | Antarmuka web, grafik monitoring, integrasi Telegram, tabel/grafik pengujian dan dokumentasi |
+| Muhammad Irfan P.P. | Skematik, wiring, perfboard, catu daya, akuisisi dan kalibrasi DHT22/MQ-2, filtering |
+| Muhammad Yazid Zidane | Wi-Fi/MQTT, Mosquitto, WebSocket/WSS, telemetri, RAM offline buffer, uji end-to-end |
+| Robin Timotius E.G | Firmware kalibrasi dan FSM, servo, buzzer, LED, evaluasi akhir sistem |
 
-### 8.1 Implementasi Perangkat Keras
-
-Perangkat keras ThermoGuard-CPS terdiri dari ESP32, sensor DHT22, sensor MQ-2, potensiometer, LED indikator, buzzer, dan motor servo yang dirangkai dalam sebuah enclosure.
-
-<p align="center">
-  <img src="assets/prototype-rangkaian.webp" width="300">
-  <img src="assets/prototype-tampak-depan.webp" width="450">
-</p>
-
-<p align="center">
-  <i>Gambar 1. Rangkaian internal dan tampak depan purwarupa ThermoGuard-CPS.</i>
-</p>
-
-ESP32 berfungsi sebagai pengendali utama untuk membaca data sensor, menentukan kondisi proteksi, serta mengendalikan aktuator secara lokal.
-
-### 8.2 Implementasi Dashboard Monitoring
-
-Dashboard ThermoGuard-CPS menampilkan data suhu, kelembapan, estimasi konsentrasi gas, setpoint suhu, status proteksi, serta informasi koneksi MQTT secara real-time.
-
-<p align="center">
-  <img src="assets/dashboard-normal.png" width="900">
-</p>
-
-<p align="center">
-  <i>Gambar 2. Tampilan dashboard ThermoGuard-CPS pada kondisi NORMAL.</i>
-</p>
-
-Dashboard dapat diakses melalui:
-
-**https://thermoguard-cps-kel2.vercel.app/**
-
-### 8.3 Hasil Pengamatan Sistem
-
-Pengamatan dilakukan pada 4 Desember 2026 terhadap purwarupa ThermoGuard-CPS dalam kondisi beroperasi.
-
-| Parameter | Hasil Pengamatan |
-| --- | --- |
-| Suhu ruang | 26,9 °C |
-| Kelembapan | 59,8% |
-| Setpoint suhu | 30,2 °C |
-| Estimasi asap | 18 ppm |
-| Estimasi LPG | 4 ppm |
-| Estimasi karbon monoksida | 32 ppm |
-| Ambang batas asap Warning | 5000 ppm |
-| LED indikator | Hijau |
-| Target posisi servo | 0° |
-| Target buzzer | Nonaktif |
-| Koneksi MQTT | Online |
-| Offline buffer | 0 sampel |
-| Status sistem | **NORMAL** |
-
-### 8.4 Analisis Hasil Pengamatan
-
-Berdasarkan hasil pengamatan, suhu ruang sebesar 26,9 °C berada di bawah setpoint sebesar 30,2 °C. Estimasi konsentrasi asap sebesar 18 ppm juga berada di bawah ambang batas Warning sebesar 5000 ppm.
-
-Sistem menampilkan status NORMAL yang konsisten dengan indikator LED hijau pada perangkat fisik. Dashboard menunjukkan koneksi MQTT aktif serta menampilkan data telemetri sistem.
-
-Hasil pengamatan tersebut mendukung dokumentasi integrasi antara perangkat fisik, komunikasi MQTT, dan dashboard monitoring sebagai implementasi Cyber-Physical System (CPS).
-
-Dokumentasi pengujian WARNING, CRITICAL, serta respons ketika koneksi terputus perlu dilengkapi secara terpisah.
-
-Rincian pengujian dapat dilihat pada [docs/PENGUJIAN.md](docs/PENGUJIAN.md).
-
-
-## 9. Tim pengembang
-
-**Kelompok 2 — Mata Kuliah Sistem Siber Fisis**
-
-1. Dafinda Syakilla		    (24/544479/PA/23129)
-2. Muhammad Irfan P.P.		(24/536019/PA/22744)
-3. Muhammad Yazid Zidane	(24/543728/PA/23104)
-4. Robin Timotius E.G		(24/534459/PA/22666)
-
-
-## 10. Keamanan
-
-Konfigurasi jaringan, kata sandi Wi-Fi, dan informasi sensitif dipisahkan dari source code untuk menjaga keamanan sistem.
-Komunikasi data menggunakan protokol MQTT melalui broker Mosquitto. Konfigurasi koneksi anonim hanya digunakan untuk keperluan demonstrasi dan pengujian pada jaringan tepercaya. Untuk pengembangan lebih lanjut, keamanan sistem dapat ditingkatkan melalui autentikasi, pembatasan akses, dan enkripsi TLS.
-
-ThermoGuard-CPS dikembangkan sebagai proyek akademik dan purwarupa sistem monitoring serta proteksi ruang server. Informasi selengkapnya dapat dilihat pada [docs/KEAMANAN.md](docs/KEAMANAN.md).
+## Keamanan dan batasan
+Jangan publikasikan token Wi-Fi, ingest, Redis, atau Telegram. Firmware final asli menggunakan `setInsecure()` pada koneksi HTTPS; sertifikat server belum diverifikasi. MQTT demo anonim tidak boleh diekspos ke internet. Buffer 30 sampel bersifat volatil; queue HTTP 32 sampel tidak menjamin pengiriman jika HTTPS gagal. Lihat [KEAMANAN](docs/KEAMANAN.md) dan [catatan sinkronisasi](docs/SINKRONISASI_FINAL.md).
