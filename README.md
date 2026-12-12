@@ -86,7 +86,7 @@ Bukti awal yang sudah ada:
 ![Prototipe](assets/prototype-tampak-depan.webp)
 
 ## 9. Video demonstrasi
-[Video demonstrasi proyek – folder Google Drive dari laporan akhir, halaman 41](https://drive.google.com/drive/folders/1wHHd75uZQsevJ2sM6BOuGjBGB4bSS9Jw). Akses folder perlu dipastikan oleh pemilik sebelum pengumpulan.
+[Video demonstrasi proyek – folder Google Drive dari laporan akhir, halaman 41](https://drive.google.com/drive/folders/1wHHd75uZQsevJ2sM6BOuGjBGB4bSS9Jw). 
 
 ## 10. Anggota kelompok dan kontribusi
 | Anggota | Kontribusi menurut laporan akhir |
